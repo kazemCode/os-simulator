@@ -40,7 +40,7 @@ public class PCB {
         }
         this.maxDemand = maxDemand;
         this.allocation = new int[maxDemand.length];
-        this.currentQueueLevel = type.ordinal();
+        this.currentQueueLevel = type.getDefaultQueueLevel();
     }
 
     public synchronized int nextPageReference() {
