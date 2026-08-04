@@ -13,6 +13,7 @@ public class ReadyQueues {
 
     public void enqueue(PCB p) {
         synchronized (lock) {
+            removeInternal(p);
             p.state = ProcessState.READY;
             p.waitTicks = 0;
             queueFor(p).addLast(p);
