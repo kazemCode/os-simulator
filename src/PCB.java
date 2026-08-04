@@ -43,11 +43,17 @@ public class PCB {
         this.currentQueueLevel = type.getDefaultQueueLevel();
     }
 
-    public synchronized int nextPageReference() {
-        if (pageReferenceString.isEmpty()) return 0;
-        int p = pageReferenceString.get(refIndex % pageReferenceString.size());
-        refIndex++;
-        return p;
+    public synchronized int currentPageReference() {
+        if (pageReferenceString.isEmpty()) {
+            return 0;
+        }
+        return pageReferenceString.get(refIndex % pageReferenceString.size());
+    }
+
+    public synchronized void advancePageReference() {
+        if (!pageReferenceString.isEmpty()) {
+            refIndex++;
+        }
     }
 
     public String shortLabel() {
