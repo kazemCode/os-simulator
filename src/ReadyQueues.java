@@ -62,7 +62,7 @@ public class ReadyQueues {
                 shortest = p;
             }
         }
-        
+
         return shortest;
     }
 
@@ -81,20 +81,6 @@ public class ReadyQueues {
     // avoid starvation pcbs with aging in every tick
     public void tickAging(Consumer<String> logger) {
         synchronized (lock) {
-            List<PCB> promoteBgToInteractive = new ArrayList<>();
-            for (PCB p : backgroundQueue) {
-                p.waitTicks++;
-                if (p.waitTicks >= Config.AGING_THRESHOLD) {
-                    promoteBgToInteractive.add(p);
-                }
-            }
-            for (PCB p : promoteBgToInteractive) {
-                backgroundQueue.remove(p);
-                p.currentQueueLevel = 1;
-                p.waitTicks = 0;
-                interactiveQueue.addLast(p);
-                logger.accept("[AGING] P" + p.pid + " promoted: Background -> Interactive");
-            }
 
             List<PCB> promoteInteractiveToSystem = new ArrayList<>();
             for (PCB p : interactiveQueue) {
@@ -110,6 +96,22 @@ public class ReadyQueues {
                 systemQueue.addLast(p);
                 logger.accept("[AGING] P" + p.pid + " promoted: Interactive -> System");
             }
+
+            List<PCB> promoteBackgroundToInteractive = new ArrayList<>();
+            for (PCB p : backgroundQueue) {
+                p.waitTicks++;
+                if (p.waitTicks >= Config.AGING_THRESHOLD) {
+                    promoteBackgroundToInteractive.add(p);
+                }
+            }
+            for (PCB p : promoteBackgroundToInteractive) {
+                backgroundQueue.remove(p);
+                p.currentQueueLevel = 1;
+                p.waitTicks = 0;
+                interactiveQueue.addLast(p);
+                logger.accept("[AGING] P" + p.pid + " promoted: Background -> Interactive");
+            }
+
         }
     }
 
