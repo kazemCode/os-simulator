@@ -1,3 +1,5 @@
+package os.simulator.config;
+
 public class Config {
 
     private Config() {

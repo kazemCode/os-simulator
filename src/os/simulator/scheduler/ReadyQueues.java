@@ -1,3 +1,9 @@
+package os.simulator.scheduler;
+
+import os.simulator.config.Config;
+import os.simulator.process.PCB;
+import os.simulator.process.ProcessState;
+
 import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;

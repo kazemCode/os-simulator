@@ -1,3 +1,7 @@
+package os.simulator.concurrency;
+
+import os.simulator.process.PCB;
+
 import java.util.LinkedList;
 
 // classic producer-consumer problem

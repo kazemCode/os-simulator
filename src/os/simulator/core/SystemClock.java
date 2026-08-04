@@ -1,3 +1,5 @@
+package os.simulator.core;
+
 public final class SystemClock {
     private static volatile int tick = 0;
     private static Thread owner;

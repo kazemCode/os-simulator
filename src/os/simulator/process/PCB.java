@@ -1,3 +1,7 @@
+package os.simulator.process;
+
+import os.simulator.memory.PageTableEntry;
+
 import java.util.List;
 
 public class PCB {

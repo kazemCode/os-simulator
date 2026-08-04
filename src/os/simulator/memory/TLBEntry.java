@@ -1,3 +1,5 @@
+package os.simulator.memory;
+
 public class TLBEntry {
     public final int pid;
     public final int page;

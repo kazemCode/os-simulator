@@ -1,1 +1,12 @@
+# Java build artifacts
 *.class
+out/
+bin/
+
+# Simulator output
+output/
+output.txt
+
+# IDE / OS
+.vscode/
+.DS_Store

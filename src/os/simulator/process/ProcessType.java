@@ -1,3 +1,5 @@
+package os.simulator.process;
+
 public enum ProcessType {
     SYSTEM(0),
     INTERACTIVE(1),
