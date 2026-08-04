@@ -5,7 +5,7 @@ import java.util.LinkedList;
 
 public class InputBuffer {
     private final LinkedList<PCB> buffer = new LinkedList<>();
-    private volatile boolean generatorFinished = false;
+    private boolean generatorFinished = false;
 
     public synchronized void put(PCB p) {
         buffer.addLast(p);
@@ -14,7 +14,7 @@ public class InputBuffer {
 
     public synchronized PCB take() throws InterruptedException {
         while (buffer.isEmpty() && !generatorFinished) {
-            wait(200); // with time to avoid deadlock in shutdown
+            wait(); 
         }
         if (buffer.isEmpty()) {
             return null;
