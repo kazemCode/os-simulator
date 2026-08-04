@@ -27,29 +27,54 @@ public class ReadyQueues {
         }
     }
 
-    // fixed-Priority MLQ without poping the pcb
-    public PCB selectNext() {
+    // fixed-Priority MLQ without removing the selected PCB
+    public PCB peekNext() {
         synchronized (lock) {
-            if (!systemQueue.isEmpty()) return systemQueue.getFirst(); // FCFS
-            if (!interactiveQueue.isEmpty()) return interactiveQueue.getFirst(); // RR
-            if (!backgroundQueue.isEmpty()) {
-                PCB best = null;
-                for (PCB p : backgroundQueue) { // STF
-                    if (best == null || p.remainingBurstTime < best.remainingBurstTime) {
-                        best = p;
-                    }
-                }
-                return best;
-            }
-            return null;
+            return findNextInternal();
         }
+    }
+
+    public PCB pollNext() {
+        synchronized (lock) {
+            PCB next = findNextInternal();
+
+            if (next != null) {
+                removeInternal(next);
+            }
+
+            return next;
+        }
+    }
+
+    private PCB findNextInternal() {
+        if (!systemQueue.isEmpty()) {
+            return systemQueue.getFirst();
+        }
+
+        if (!interactiveQueue.isEmpty()) {
+            return interactiveQueue.getFirst();
+        }
+
+        PCB shortest = null;
+        for (PCB p : backgroundQueue) {
+            if (shortest == null ||
+                    p.remainingBurstTime < shortest.remainingBurstTime) {
+                shortest = p;
+            }
+        }
+        
+        return shortest;
+    }
+
+    private void removeInternal(PCB p) {
+        systemQueue.remove(p);
+        interactiveQueue.remove(p);
+        backgroundQueue.remove(p);
     }
 
     public void remove(PCB p) {
         synchronized (lock) {
-            systemQueue.remove(p);
-            interactiveQueue.remove(p);
-            backgroundQueue.remove(p);
+            removeInternal(p);
         }
     }
 
