@@ -10,6 +10,7 @@ import os.simulator.process.PCB;
 import os.simulator.process.ProcessState;
 import os.simulator.resource.ResourceManager;
 import os.simulator.reporting.SimulationReporter;
+import os.simulator.memory.MemoryAccessType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -601,6 +602,24 @@ public final class CPUSchedulerThread extends Thread {
                 " -> " +
                 result.getPhysicalAddress()
         );
+
+        MemoryAccessType accessType =
+        process.currentMemoryAccessType();
+
+        if (accessType == MemoryAccessType.WRITE) {
+            mmu.markPageDirty(
+                    process,
+                    page
+            );
+
+            events.add(
+                    "[MEMORY] WRITE by P" +
+                    process.pid +
+                    " on page " +
+                    page +
+                    "; page marked DIRTY"
+            );
+        }
 
         process.advancePageReference();
 

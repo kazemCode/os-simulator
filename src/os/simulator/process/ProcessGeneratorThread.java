@@ -4,6 +4,7 @@ import os.simulator.concurrency.InputBuffer;
 import os.simulator.config.Config;
 import os.simulator.core.SystemClock;
 import os.simulator.resource.ResourceManager;
+import os.simulator.memory.MemoryAccessType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -102,6 +103,7 @@ public final class ProcessGeneratorThread extends Thread {
                         " pages=" + process.numPages +
                         " references=" +
                         process.pageReferenceString +
+                        " accessTypes=" + process.memoryAccessTypes +
                         " maxDemand=" +
                         ResourceManager.formatVector(
                                 process.maxDemand
@@ -162,6 +164,11 @@ public final class ProcessGeneratorThread extends Thread {
                         referenceLength
                 );
 
+        List<MemoryAccessType> accessTypes =
+                generateMemoryAccessTypes(
+                        pageReferences.size()
+                );
+
         int[] maxDemand =
                 ResourceManager.randomMaxDemand(random);
 
@@ -173,6 +180,7 @@ public final class ProcessGeneratorThread extends Thread {
                 priority,
                 numberOfPages,
                 pageReferences,
+                accessTypes,
                 maxDemand
         );
     }
@@ -233,5 +241,42 @@ public final class ProcessGeneratorThread extends Thread {
     ) {
         return minimum +
                 random.nextInt(maximum - minimum + 1);
+    }
+
+    private List<MemoryAccessType> generateMemoryAccessTypes(int referenceCount) {
+
+        List<MemoryAccessType> accessTypes =
+                new ArrayList<>(referenceCount);
+
+        boolean containsWrite = false;
+
+        for (int i = 0; i < referenceCount; i++) {
+            boolean write =
+                    random.nextInt(100) <
+                    Config.MEMORY_WRITE_PERCENTAGE;
+
+            MemoryAccessType accessType =
+                    write
+                            ? MemoryAccessType.WRITE
+                            : MemoryAccessType.READ;
+
+            accessTypes.add(accessType);
+
+            if (write) {
+                containsWrite = true;
+            }
+        }
+
+        if (!containsWrite && referenceCount > 0) {
+            int writeIndex =
+                    random.nextInt(referenceCount);
+
+            accessTypes.set(
+                    writeIndex,
+                    MemoryAccessType.WRITE
+            );
+        }
+
+        return accessTypes;
     }
 }

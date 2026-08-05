@@ -266,19 +266,21 @@ public final class MMU {
         PageTableEntry pageTableEntry =
                 process.pageTable[page];
 
-        if (!pageTableEntry.valid) {
+        if (!pageTableEntry.valid ||
+                pageTableEntry.frameNumber < 0) {
+
             throw new IllegalStateException(
-                    "Cannot mark non-resident page " +
-                    page + " of P" + process.pid +
-                    " as dirty"
+                    "Cannot mark non-resident page dirty: " +
+                    "P" + process.pid +
+                    "/page" + page
             );
         }
+
+        pageTableEntry.dirty = true;
 
         memory.markDirty(
                 pageTableEntry.frameNumber
         );
-
-        pageTableEntry.dirty = true;
     }
 
     public synchronized int releaseProcess(PCB process) {
