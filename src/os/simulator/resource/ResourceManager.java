@@ -128,6 +128,78 @@ public final class ResourceManager {
         return grantedProcesses;
     }
 
+    public synchronized List<PCB> detectDeadlockedProcesses() {
+        List<PCB> candidates = new ArrayList<>();
+
+        for (PCB process : processes.values()) {
+            if (process.state != ProcessState.TERMINATED) {
+                candidates.add(process);
+            }
+        }
+
+        int[] work = Arrays.copyOf(
+                available,
+                available.length
+        );
+
+        boolean[] finish =
+                new boolean[candidates.size()];
+
+        for (int i = 0; i < candidates.size(); i++) {
+            PCB process = candidates.get(i);
+            finish[i] = isZeroVector(process.allocation);
+        }
+
+        boolean progress;
+
+        do {
+            progress = false;
+
+            for (int i = 0; i < candidates.size(); i++) {
+                if (finish[i]) {
+                    continue;
+                }
+
+                PCB process = candidates.get(i);
+
+                int[] request =
+                        pendingRequests.get(process.pid);
+
+                if (request == null) {
+                    request =
+                            new int[ResourceType.count()];
+                }
+
+                if (isLessThanOrEqual(request, work)) {
+                    for (ResourceType type :
+                            ResourceType.values()) {
+
+                        int index = type.getIndex();
+
+                        work[index] +=
+                                process.allocation[index];
+                    }
+
+                    finish[i] = true;
+                    progress = true;
+                }
+            }
+        } while (progress);
+
+        List<PCB> deadlockedProcesses =
+                new ArrayList<>();
+
+        for (int i = 0; i < candidates.size(); i++) {
+            if (!finish[i]) {
+                deadlockedProcesses.add(
+                        candidates.get(i)
+                );
+            }
+        }
+
+        return List.copyOf(deadlockedProcesses);
+    }
+
     public synchronized void releaseAll(PCB process) {
         requireRegistered(process);
         releaseAllInternal(process);
@@ -394,6 +466,21 @@ public final class ResourceManager {
                     " is not registered in ResourceManager"
             );
         }
+    }
+
+    private boolean isLessThanOrEqual(
+            int[] request,
+            int[] work
+    ) {
+        for (ResourceType type : ResourceType.values()) {
+            int index = type.getIndex();
+
+            if (request[index] > work[index]) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private boolean isZeroVector(int[] vector) {
