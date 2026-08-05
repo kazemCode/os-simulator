@@ -129,6 +129,7 @@ public final class Main {
             }
 
             reporter.flushPendingEvents();
+            scheduler.printFinalSummary();
             reporter.printFooter();
         }
     }

@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.Locale;
 
 public final class SimulationReporter implements AutoCloseable {
 
@@ -195,6 +196,59 @@ public final class SimulationReporter implements AutoCloseable {
         if (!lines.isEmpty()) {
             writeBlock(lines);
         }
+    }
+
+    public void printFinalSummary(
+            int finalTick,
+            int totalProcesses,
+            long completedNormally,
+            long deadlockVictims,
+            long deadlocksRecovered,
+            long cpuIdleTicks,
+            long contextSwitches,
+            long tlbHits,
+            long tlbMisses,
+            long pageFaults,
+            double tlbHitRate,
+            double averageTurnaroundTime
+    ) {
+        writeBlock(
+                List.of(
+                        "",
+                        "*****************************************",
+                        "FINAL SIMULATION SUMMARY",
+                        "*****************************************",
+                        "Final System Clock: " + finalTick,
+                        "Total Processes: " + totalProcesses,
+                        "Completed Normally: " +
+                                completedNormally,
+                        "Deadlock Victims: " +
+                                deadlockVictims,
+                        "Deadlocks Recovered: " +
+                                deadlocksRecovered,
+                        "CPU Idle Ticks: " +
+                                cpuIdleTicks,
+                        "Context Switches: " +
+                                contextSwitches,
+                        "TLB Hits: " + tlbHits,
+                        "TLB Misses: " + tlbMisses,
+                        "TLB Hit Rate: " +
+                                String.format(
+                                        Locale.ROOT,
+                                        "%.2f%%",
+                                        tlbHitRate
+                                ),
+                        "Page Faults: " +
+                                pageFaults,
+                        "Average Turnaround Time (Normal Completions): " +
+                                String.format(
+                                        Locale.ROOT,
+                                        "%.2f ticks",
+                                        averageTurnaroundTime
+                                ),
+                        "*****************************************"
+                )
+        );
     }
 
     public void printFooter() {

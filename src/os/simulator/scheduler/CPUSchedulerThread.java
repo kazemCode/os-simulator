@@ -48,6 +48,17 @@ public final class CPUSchedulerThread extends Thread {
     private long pageFaults = 0;
     private long contextSwitches = 0;
 
+    private long deadlocksRecovered = 0;
+    private long deadlockVictims = 0;
+
+    private long completedNormally = 0;
+    private long totalTurnaroundTime = 0;
+
+    private long cpuIdleTicks = 0;
+
+    private volatile boolean simulationCompleted = false;
+    private boolean finalSummaryPrinted = false;
+
     public CPUSchedulerThread(
             ReadyQueues readyQueues,
             MMU mmu,
@@ -131,6 +142,41 @@ public final class CPUSchedulerThread extends Thread {
         return finished;
     }
 
+    public synchronized void printFinalSummary() {
+        if (!finished) {
+            throw new IllegalStateException(
+                    "Cannot print final summary before scheduler termination"
+            );
+        }
+
+        if (!simulationCompleted) {
+            throw new IllegalStateException(
+                    "Simulation did not complete normally"
+            );
+        }
+
+        if (finalSummaryPrinted) {
+            return;
+        }
+
+        finalSummaryPrinted = true;
+
+        reporter.printFinalSummary(
+                SystemClock.getTick(),
+                processRegistry.size(),
+                completedNormally,
+                deadlockVictims,
+                deadlocksRecovered,
+                cpuIdleTicks,
+                contextSwitches,
+                tlbHits,
+                tlbMisses,
+                pageFaults,
+                calculateTlbHitRate(),
+                calculateAverageTurnaroundTime()
+        );
+    }
+
     public PCB getCurrentProcess() {
         return currentProcess;
     }
@@ -172,9 +218,14 @@ public final class CPUSchedulerThread extends Thread {
                     runDeadlockMonitor(tick, events);
                 }
 
+                if ("IDLE".equals(tickCpuState)) {
+                    cpuIdleTicks++;
+                }
+
                 printTickSummary(tick, events);
 
                 if (isSimulationComplete()) {
+                    simulationCompleted = true;
                     events.clear();
 
                     reporter.recordEvent(
@@ -603,6 +654,7 @@ public final class CPUSchedulerThread extends Thread {
             int page,
             List<String> events
     ) {
+        tlbMisses++;
         pageFaults++;
 
         tickPageFaultStatus =
@@ -682,6 +734,13 @@ public final class CPUSchedulerThread extends Thread {
         process.state = ProcessState.TERMINATED;
         process.completionTick =
                 SystemClock.getTick();
+        
+        int turnaroundTime =
+                process.completionTick -
+                process.arrivalTick;
+
+        completedNormally++;
+        totalTurnaroundTime += turnaroundTime;
 
         process.quantumUsed = 0;
         process.waitTicks = 0;
@@ -698,10 +757,7 @@ public final class CPUSchedulerThread extends Thread {
                 " TERMINATED at Tick " +
                 process.completionTick +
                 "; turnaround=" +
-                (
-                        process.completionTick -
-                        process.arrivalTick
-                ) +
+                turnaroundTime +
                 "; releasedFrames=" +
                 releasedFrames
         );
@@ -746,6 +802,10 @@ public final class CPUSchedulerThread extends Thread {
 
             return;
         }
+
+        deadlocksRecovered++;
+        deadlockVictims++;
+
         PCB victim = result.getVictim();
 
         tickDeadlockStatus =
@@ -876,6 +936,15 @@ public final class CPUSchedulerThread extends Thread {
         return 100.0 *
                 tlbHits /
                 totalAccesses;
+    }
+
+    private double calculateAverageTurnaroundTime() {
+        if (completedNormally == 0) {
+            return 0.0;
+        }
+
+        return (double) totalTurnaroundTime /
+                completedNormally;
     }
 
     private void printTickSummary(
