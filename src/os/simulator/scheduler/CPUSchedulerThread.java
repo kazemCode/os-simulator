@@ -13,6 +13,7 @@ import os.simulator.resource.ResourceManager;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Random;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
 
@@ -25,7 +26,7 @@ public final class CPUSchedulerThread extends Thread {
     private final MemoryManagerThread memoryManager;
     private final ConcurrentMap<Integer, PCB> processRegistry;
     private final Consumer<String> logger;
-
+    private final Random random = new Random();
     private volatile boolean running = true;
     private volatile boolean finished = false;
 
@@ -147,6 +148,10 @@ public final class CPUSchedulerThread extends Thread {
                     consumeContextSwitchTick(events);
                 } else {
                     scheduleOrExecute(events);
+                }
+
+                if (tick % Config.DEADLOCK_CHECK_INTERVAL == 0) {
+                    runDeadlockMonitor(tick, events);
                 }
 
                 printTickSummary(tick, events);
@@ -337,6 +342,10 @@ public final class CPUSchedulerThread extends Thread {
             );
         }
 
+        if (!handleResourceRequest(process, events)) {
+            return;
+        }
+
         int page = process.currentPageReference();
 
         MMU.AccessResult result =
@@ -388,6 +397,110 @@ public final class CPUSchedulerThread extends Thread {
                     events
             );
         }
+    }
+
+    private boolean handleResourceRequest(
+            PCB process,
+            List<String> events
+    ) {
+        int[] request =
+                createRandomResourceRequest(process);
+
+        if (request == null) {
+            return true;
+        }
+
+        ResourceManager.RequestStatus status =
+                resourceManager.requestResources(
+                        process,
+                        request
+                );
+
+        switch (status) {
+            case GRANTED:
+                events.add(
+                        "[RESOURCE] Request of P" +
+                        process.pid +
+                        " granted: " +
+                        ResourceManager.formatVector(request)
+                );
+
+                return true;
+
+            case BLOCKED:
+                process.quantumUsed = 0;
+                currentProcess = null;
+
+                events.add(
+                        "[RESOURCE] Request of P" +
+                        process.pid +
+                        " blocked: " +
+                        ResourceManager.formatVector(request) +
+                        "; process moved to WAITING"
+                );
+
+                return false;
+
+            case NO_REQUEST:
+                return true;
+
+            default:
+                throw new IllegalStateException(
+                        "Unsupported resource request status: " +
+                        status
+                );
+        }
+    }
+
+    private int[] createRandomResourceRequest(
+            PCB process
+    ) {
+        if (random.nextInt(100) >=
+                Config.RESOURCE_REQUEST_PERCENTAGE) {
+
+            return null;
+        }
+
+        List<Integer> remainingResourceIndexes =
+                new ArrayList<>();
+
+        for (int index = 0;
+            index < process.maxDemand.length;
+            index++) {
+
+            int remainingDemand =
+                    process.maxDemand[index] -
+                    process.allocation[index];
+
+            if (remainingDemand > 0) {
+                remainingResourceIndexes.add(index);
+            }
+        }
+
+        if (remainingResourceIndexes.isEmpty()) {
+            return null;
+        }
+
+        int selectedIndex =
+                remainingResourceIndexes.get(
+                        random.nextInt(
+                                remainingResourceIndexes.size()
+                        )
+                );
+
+        int remainingDemand =
+                process.maxDemand[selectedIndex] -
+                process.allocation[selectedIndex];
+
+        int requestedAmount =
+                1 + random.nextInt(remainingDemand);
+
+        int[] request =
+                new int[process.maxDemand.length];
+
+        request[selectedIndex] = requestedAmount;
+
+        return request;
     }
 
     private void handleTlbHit(
@@ -459,6 +572,8 @@ public final class CPUSchedulerThread extends Thread {
                 process.pid +
                 "/page" + page
         );
+
+        process.quantumUsed = 0;
 
         disk.submit(
                 process,
@@ -575,6 +690,98 @@ public final class CPUSchedulerThread extends Thread {
         }
     }
 
+    private void runDeadlockMonitor(
+            int tick,
+            List<String> events
+    ) {
+        ResourceManager.DeadlockRecoveryResult result =
+                resourceManager
+                        .recoverDeadlockByTerminatingVictim();
+
+        if (!result.hasRecovery()) {
+            events.add(
+                    "[DEADLOCK] No deadlock detected at Tick " +
+                    tick
+            );
+
+            return;
+        }
+
+        PCB victim = result.getVictim();
+
+        events.add(
+                "[DEADLOCK] Detected among: " +
+                formatProcessLabels(
+                        result.getDeadlockedProcesses()
+                )
+        );
+
+        readyQueues.remove(victim);
+
+        if (currentProcess == victim) {
+            currentProcess = null;
+        }
+
+        if (contextSwitchTarget == victim) {
+            contextSwitchTarget = null;
+            contextSwitchTicksRemaining = 0;
+        }
+
+        victim.completionTick = tick;
+        victim.quantumUsed = 0;
+        victim.waitTicks = 0;
+
+        int releasedFrames =
+                mmu.releaseProcess(victim);
+
+        events.add(
+                "[DEADLOCK] Victim P" +
+                victim.pid +
+                " terminated; releasedFrames=" +
+                releasedFrames
+        );
+
+        for (PCB process :
+                result.getUnblockedProcesses()) {
+
+            if (process.state ==
+                    ProcessState.TERMINATED) {
+
+                continue;
+            }
+
+            readyQueues.enqueue(process);
+
+            events.add(
+                    "[DEADLOCK] P" +
+                    process.pid +
+                    " unblocked and returned to READY"
+            );
+        }
+    }
+
+    private String formatProcessLabels(
+            List<PCB> processes
+    ) {
+        if (processes.isEmpty()) {
+            return "(none)";
+        }
+
+        StringBuilder result =
+                new StringBuilder();
+
+        for (PCB process : processes) {
+            if (result.length() > 0) {
+                result.append(", ");
+            }
+
+            result.append("P")
+                    .append(process.pid);
+        }
+
+        return result.toString();
+    }
+
     private boolean isSimulationComplete() {
         if (!inputBuffer.isEmptyAndFinished()) {
             return false;
@@ -637,6 +844,12 @@ public final class CPUSchedulerThread extends Thread {
         }
 
         logger.accept(readyQueues.snapshot());
+
+        logger.accept(
+                "Resources: " +
+                resourceManager.snapshot()
+        );
+
 
         if (events.isEmpty()) {
             logger.accept("[EVENT] No event");

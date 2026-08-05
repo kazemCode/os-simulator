@@ -10,7 +10,8 @@ public class Config {
     public static final int MAX_PROCESSES = 15;
     public static final int PHYSICAL_FRAME_COUNT = 12;      
     public static final int TLB_CAPACITY = 3;        
-    public static final int AGING_THRESHOLD = 20;     
+    public static final int AGING_THRESHOLD = 20;
+    public static final int RESOURCE_REQUEST_PERCENTAGE = 25;     
     public static final int DEADLOCK_CHECK_INTERVAL = 5;
 
     private Config() {
