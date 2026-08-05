@@ -20,6 +20,42 @@ public final class ResourceManager {
         NO_REQUEST
     }
 
+    public static final class DeadlockRecoveryResult {
+        private final List<PCB> deadlockedProcesses;
+        private final PCB victim;
+        private final List<PCB> unblockedProcesses;
+
+        private DeadlockRecoveryResult(
+                List<PCB> deadlockedProcesses,
+                PCB victim,
+                List<PCB> unblockedProcesses
+        ) {
+            this.deadlockedProcesses =
+                    List.copyOf(deadlockedProcesses);
+
+            this.victim = victim;
+
+            this.unblockedProcesses =
+                    List.copyOf(unblockedProcesses);
+        }
+
+        public boolean hasRecovery() {
+            return victim != null;
+        }
+
+        public List<PCB> getDeadlockedProcesses() {
+            return deadlockedProcesses;
+        }
+
+        public PCB getVictim() {
+            return victim;
+        }
+
+        public List<PCB> getUnblockedProcesses() {
+            return unblockedProcesses;
+        }
+    }
+
     private final int[] totalInstances;
     private final int[] available;
 
@@ -198,6 +234,39 @@ public final class ResourceManager {
         }
 
         return List.copyOf(deadlockedProcesses);
+    }
+
+    public synchronized DeadlockRecoveryResult
+    recoverDeadlockByTerminatingVictim() {
+
+        List<PCB> deadlockedProcesses =
+                detectDeadlockedProcesses();
+
+        if (deadlockedProcesses.isEmpty()) {
+            return new DeadlockRecoveryResult(
+                    List.of(),
+                    null,
+                    List.of()
+            );
+        }
+
+        PCB victim =
+                selectRecoveryVictim(deadlockedProcesses);
+
+        victim.state = ProcessState.TERMINATED;
+
+        releaseAllInternal(victim);
+
+        processes.remove(victim.pid);
+
+        List<PCB> unblockedProcesses =
+                retryPendingRequests();
+
+        return new DeadlockRecoveryResult(
+                deadlockedProcesses,
+                victim,
+                unblockedProcesses
+        );
     }
 
     public synchronized void releaseAll(PCB process) {
@@ -466,6 +535,45 @@ public final class ResourceManager {
                     " is not registered in ResourceManager"
             );
         }
+    }
+
+    private PCB selectRecoveryVictim(
+            List<PCB> deadlockedProcesses
+    ) {
+        if (deadlockedProcesses.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Deadlocked process list cannot be empty"
+            );
+        }
+
+        PCB selectedVictim = null;
+        int largestAllocation = -1;
+
+        for (PCB process : deadlockedProcesses) {
+            int allocationCount =
+                    totalAllocatedResources(process);
+
+            if (selectedVictim == null ||
+                    allocationCount > largestAllocation ||
+                    allocationCount == largestAllocation &&
+                            process.pid > selectedVictim.pid) {
+
+                selectedVictim = process;
+                largestAllocation = allocationCount;
+            }
+        }
+
+        return selectedVictim;
+    }
+
+    private int totalAllocatedResources(PCB process) {
+        int total = 0;
+
+        for (int allocation : process.allocation) {
+            total += allocation;
+        }
+
+        return total;
     }
 
     private boolean isLessThanOrEqual(
