@@ -126,6 +126,10 @@ public final class PhysicalMemory {
         return getFrame(frameNumber).dirty;
     }
 
+    public synchronized boolean isFrameFree(int frameNumber) {
+        return getFrame(frameNumber).isFree();
+    }
+
     public synchronized int getOwnerPid(int frameNumber) {
         return getFrame(frameNumber).ownerPid;
     }
