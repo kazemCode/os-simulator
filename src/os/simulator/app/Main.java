@@ -11,10 +11,13 @@ import os.simulator.memory.PhysicalMemory;
 import os.simulator.memory.TLB;
 import os.simulator.process.PCB;
 import os.simulator.process.ProcessGeneratorThread;
+import os.simulator.reporting.SimulationReporter;
 import os.simulator.resource.ResourceManager;
 import os.simulator.scheduler.CPUSchedulerThread;
 import os.simulator.scheduler.ReadyQueues;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -26,131 +29,108 @@ public final class Main {
     }
 
     public static void main(String[] args)
-            throws InterruptedException {
+            throws InterruptedException, IOException {
 
         PageReplacementPolicy replacementPolicy =
                 selectReplacementPolicy(args);
 
-        Consumer<String> logger =
-                System.out::println;
+        try (SimulationReporter reporter =
+                     new SimulationReporter(
+                             Path.of("output.txt")
+                     )) {
 
-        InputBuffer inputBuffer =
-                new InputBuffer();
+            Consumer<String> eventLogger =
+                    reporter::recordEvent;
 
-        ReadyQueues readyQueues =
-                new ReadyQueues();
+            InputBuffer inputBuffer =
+                    new InputBuffer();
 
-        ConcurrentMap<Integer, PCB> processRegistry =
-                new ConcurrentHashMap<>();
+            ReadyQueues readyQueues =
+                    new ReadyQueues();
 
-        ResourceManager resourceManager =
-                new ResourceManager();
+            ConcurrentMap<Integer, PCB> processRegistry =
+                    new ConcurrentHashMap<>();
 
-        TLB tlb =
-                new TLB();
+            ResourceManager resourceManager =
+                    new ResourceManager();
 
-        PhysicalMemory physicalMemory =
-                new PhysicalMemory();
+            TLB tlb =
+                    new TLB();
 
-        MMU mmu =
-                new MMU(
-                        tlb,
-                        physicalMemory,
-                        replacementPolicy,
-                        logger
-                );
+            PhysicalMemory physicalMemory =
+                    new PhysicalMemory();
 
-        DiskIOThread disk =
-                new DiskIOThread(
-                        readyQueues,
-                        mmu::completePageLoad,
-                        logger
-                );
+            MMU mmu =
+                    new MMU(
+                            tlb,
+                            physicalMemory,
+                            replacementPolicy,
+                            eventLogger
+                    );
 
-        MemoryManagerThread memoryManager =
-                new MemoryManagerThread(
-                        inputBuffer,
-                        readyQueues,
-                        mmu,
-                        resourceManager,
-                        processRegistry,
-                        logger
-                );
+            DiskIOThread disk =
+                    new DiskIOThread(
+                            readyQueues,
+                            mmu::completePageLoad,
+                            eventLogger
+                    );
 
-        ProcessGeneratorThread generator =
-                new ProcessGeneratorThread(
-                        inputBuffer,
-                        new Random(),
-                        logger
-                );
+            MemoryManagerThread memoryManager =
+                    new MemoryManagerThread(
+                            inputBuffer,
+                            readyQueues,
+                            mmu,
+                            resourceManager,
+                            processRegistry,
+                            eventLogger
+                    );
 
-        CPUSchedulerThread scheduler =
-                new CPUSchedulerThread(
-                        readyQueues,
-                        mmu,
-                        resourceManager,
-                        disk,
-                        inputBuffer,
-                        memoryManager,
-                        processRegistry,
-                        logger
-                );
+            ProcessGeneratorThread generator =
+                    new ProcessGeneratorThread(
+                            inputBuffer,
+                            new Random(),
+                            eventLogger
+                    );
 
-        logger.accept(
-                "========================================"
-        );
+            CPUSchedulerThread scheduler =
+                    new CPUSchedulerThread(
+                            readyQueues,
+                            mmu,
+                            resourceManager,
+                            disk,
+                            inputBuffer,
+                            memoryManager,
+                            processRegistry,
+                            reporter
+                    );
 
-        logger.accept(
-                "Concurrent OS Simulator"
-        );
+            reporter.printHeader(
+                    replacementPolicy.getName()
+            );
 
-        logger.accept(
-                "Page replacement policy: " +
-                replacementPolicy.getName()
-        );
+            try {
+                disk.start();
+                memoryManager.start();
+                generator.start();
+                scheduler.start();
 
-        logger.accept(
-                "Worker threads: 4"
-        );
+                scheduler.join();
 
-        logger.accept(
-                "========================================"
-        );
+            } finally {
+                scheduler.shutdown();
+                generator.shutdown();
+                memoryManager.shutdown();
+                disk.shutdown();
 
-        try {
+                scheduler.join();
+                generator.join();
+                memoryManager.join();
+                disk.join();
+            }
 
-            disk.start();
-            memoryManager.start();
-            generator.start();
-            scheduler.start();
-
-            scheduler.join();
-
-        } finally {
-
-            scheduler.shutdown();
-            generator.shutdown();
-            memoryManager.shutdown();
-            disk.shutdown();
-
-            scheduler.join();
-            generator.join();
-            memoryManager.join();
-            disk.join();
+            reporter.flushPendingEvents();
+            reporter.printFooter();
         }
-
-        logger.accept("");
-        logger.accept(
-                "========================================"
-        );
-
-        logger.accept(
-                "All simulator threads have terminated"
-        );
-
-        logger.accept(
-                "========================================"
-        );
     }
 
     private static PageReplacementPolicy

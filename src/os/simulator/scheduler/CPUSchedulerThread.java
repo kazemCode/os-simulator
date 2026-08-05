@@ -9,13 +9,14 @@ import os.simulator.memory.MemoryManagerThread;
 import os.simulator.process.PCB;
 import os.simulator.process.ProcessState;
 import os.simulator.resource.ResourceManager;
+import os.simulator.reporting.SimulationReporter;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.ConcurrentMap;
-import java.util.function.Consumer;
+
 
 public final class CPUSchedulerThread extends Thread {
     private final ReadyQueues readyQueues;
@@ -25,7 +26,7 @@ public final class CPUSchedulerThread extends Thread {
     private final InputBuffer inputBuffer;
     private final MemoryManagerThread memoryManager;
     private final ConcurrentMap<Integer, PCB> processRegistry;
-    private final Consumer<String> logger;
+    private final SimulationReporter reporter;
     private final Random random = new Random();
     private volatile boolean running = true;
     private volatile boolean finished = false;
@@ -34,6 +35,8 @@ public final class CPUSchedulerThread extends Thread {
 
     private PCB contextSwitchTarget;
     private int contextSwitchTicksRemaining = 0;
+
+    private String tickCpuActivity = "IDLE";
 
     public CPUSchedulerThread(
             ReadyQueues readyQueues,
@@ -52,7 +55,7 @@ public final class CPUSchedulerThread extends Thread {
                 inputBuffer,
                 memoryManager,
                 processRegistry,
-                System.out::println
+                SimulationReporter.consoleOnly()
         );
     }
 
@@ -64,7 +67,7 @@ public final class CPUSchedulerThread extends Thread {
             InputBuffer inputBuffer,
             MemoryManagerThread memoryManager,
             ConcurrentMap<Integer, PCB> processRegistry,
-            Consumer<String> logger
+            SimulationReporter reporter
     ) {
         this.readyQueues = Objects.requireNonNull(
                 readyQueues,
@@ -101,9 +104,9 @@ public final class CPUSchedulerThread extends Thread {
                 "Process registry cannot be null"
         );
 
-        this.logger = Objects.requireNonNull(
-                logger,
-                "Logger cannot be null"
+        this.reporter = Objects.requireNonNull(
+                reporter,
+                "Simulation reporter cannot be null"
         );
 
         setName("CPU-Scheduler-Thread");
@@ -130,7 +133,7 @@ public final class CPUSchedulerThread extends Thread {
     public void run() {
         SystemClock.registerOwner(Thread.currentThread());
 
-        logger.accept(
+        reporter.recordEvent(
                 "[SCHEDULER] CPU scheduler registered as clock owner"
         );
 
@@ -139,6 +142,8 @@ public final class CPUSchedulerThread extends Thread {
                 int tick = SystemClock.advance();
 
                 List<String> events = new ArrayList<>();
+
+                tickCpuActivity = "IDLE";
 
                 readyQueues.tickAging(events::add);
 
@@ -159,7 +164,7 @@ public final class CPUSchedulerThread extends Thread {
                 if (isSimulationComplete()) {
                     events.clear();
 
-                    logger.accept(
+                    reporter.recordEvent(
                             "[SCHEDULER] Simulation completion conditions met"
                     );
 
@@ -174,7 +179,7 @@ public final class CPUSchedulerThread extends Thread {
         } finally {
             finished = true;
 
-            logger.accept(
+            reporter.recordEvent(
                     "[SCHEDULER] CPU scheduler thread finished"
             );
         }
@@ -266,6 +271,10 @@ public final class CPUSchedulerThread extends Thread {
             );
         }
 
+        tickCpuActivity =
+                "CONTEXT SWITCH -> P" +
+                contextSwitchTarget.pid;
+
         int currentSwitchTick =
                 Config.CONTEXT_SWITCH_COST -
                 contextSwitchTicksRemaining +
@@ -333,6 +342,9 @@ public final class CPUSchedulerThread extends Thread {
                     "No running process exists"
             );
         }
+
+        tickCpuActivity =
+                "RUNNING P" + process.pid;
 
         if (process.state != ProcessState.RUNNING) {
             throw new IllegalStateException(
@@ -822,42 +834,13 @@ public final class CPUSchedulerThread extends Thread {
             int tick,
             List<String> events
     ) {
-        logger.accept("");
-        logger.accept(
-                "================ TICK " +
-                tick +
-                " ================"
+        reporter.printTick(
+                tick,
+                tickCpuActivity,
+                readyQueues.snapshot(),
+                resourceManager.snapshot(),
+                events
         );
-
-        if (contextSwitchTarget != null) {
-            logger.accept(
-                    "CPU: CONTEXT SWITCH -> P" +
-                    contextSwitchTarget.pid
-            );
-        } else if (currentProcess != null) {
-            logger.accept(
-                    "CPU: RUNNING P" +
-                    currentProcess.pid
-            );
-        } else {
-            logger.accept("CPU: IDLE");
-        }
-
-        logger.accept(readyQueues.snapshot());
-
-        logger.accept(
-                "Resources: " +
-                resourceManager.snapshot()
-        );
-
-
-        if (events.isEmpty()) {
-            logger.accept("[EVENT] No event");
-        } else {
-            for (String event : events) {
-                logger.accept(event);
-            }
-        }
     }
 
     private void waitForNextWallClockTick()
