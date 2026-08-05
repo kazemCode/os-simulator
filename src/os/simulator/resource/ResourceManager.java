@@ -1,0 +1,408 @@
+package os.simulator.resource;
+
+import os.simulator.process.PCB;
+import os.simulator.process.ProcessState;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Random;
+
+public final class ResourceManager {
+
+    public enum RequestStatus {
+        GRANTED,
+        BLOCKED,
+        NO_REQUEST
+    }
+
+    private final int[] totalInstances;
+    private final int[] available;
+
+    private final Map<Integer, PCB> processes =
+            new LinkedHashMap<>();
+
+    private final Map<Integer, int[]> pendingRequests =
+            new LinkedHashMap<>();
+
+    public ResourceManager() {
+        int resourceCount = ResourceType.count();
+
+        totalInstances = new int[resourceCount];
+        available = new int[resourceCount];
+
+        for (ResourceType type : ResourceType.values()) {
+            int index = type.getIndex();
+            int count = type.getTotalInstances();
+
+            totalInstances[index] = count;
+            available[index] = count;
+        }
+    }
+
+    public synchronized void registerProcess(PCB process) {
+        Objects.requireNonNull(
+                process,
+                "Process cannot be null"
+        );
+
+        validateProcessVectors(process);
+
+        PCB existing = processes.get(process.pid);
+
+        if (existing != null && existing != process) {
+            throw new IllegalStateException(
+                    "Another process is already registered with PID " +
+                    process.pid
+            );
+        }
+
+        processes.put(process.pid, process);
+    }
+
+    public synchronized RequestStatus requestResources(
+            PCB process,
+            int[] request
+    ) {
+        requireRegistered(process);
+        validateRequest(process, request);
+
+        if (pendingRequests.containsKey(process.pid)) {
+            throw new IllegalStateException(
+                    "Process P" + process.pid +
+                    " already has a pending resource request"
+            );
+        }
+
+        if (isZeroVector(request)) {
+            return RequestStatus.NO_REQUEST;
+        }
+
+        if (canGrant(request)) {
+            grantInternal(process, request);
+            return RequestStatus.GRANTED;
+        }
+
+        pendingRequests.put(
+                process.pid,
+                Arrays.copyOf(request, request.length)
+        );
+
+        process.state = ProcessState.WAITING;
+
+        return RequestStatus.BLOCKED;
+    }
+
+    public synchronized List<PCB> retryPendingRequests() {
+        List<PCB> grantedProcesses = new ArrayList<>();
+
+        Iterator<Map.Entry<Integer, int[]>> iterator =
+                pendingRequests.entrySet().iterator();
+
+        while (iterator.hasNext()) {
+            Map.Entry<Integer, int[]> entry =
+                    iterator.next();
+
+            PCB process = processes.get(entry.getKey());
+
+            if (process == null ||
+                    process.state == ProcessState.TERMINATED) {
+
+                iterator.remove();
+                continue;
+            }
+
+            int[] request = entry.getValue();
+
+            if (canGrant(request)) {
+                grantInternal(process, request);
+                iterator.remove();
+                grantedProcesses.add(process);
+            }
+        }
+
+        return grantedProcesses;
+    }
+
+    public synchronized void releaseAll(PCB process) {
+        requireRegistered(process);
+        releaseAllInternal(process);
+    }
+
+    public synchronized void unregisterProcess(PCB process) {
+        requireRegistered(process);
+
+        releaseAllInternal(process);
+        processes.remove(process.pid);
+    }
+
+    public synchronized boolean hasPendingRequest(PCB process) {
+        Objects.requireNonNull(
+                process,
+                "Process cannot be null"
+        );
+
+        return pendingRequests.containsKey(process.pid);
+    }
+
+    public synchronized int[] getPendingRequest(PCB process) {
+        Objects.requireNonNull(
+                process,
+                "Process cannot be null"
+        );
+
+        int[] request = pendingRequests.get(process.pid);
+
+        if (request == null) {
+            return null;
+        }
+
+        return Arrays.copyOf(request, request.length);
+    }
+
+    public synchronized int[] getAvailableSnapshot() {
+        return Arrays.copyOf(
+                available,
+                available.length
+        );
+    }
+
+    public synchronized int[] getTotalInstancesSnapshot() {
+        return Arrays.copyOf(
+                totalInstances,
+                totalInstances.length
+        );
+    }
+
+    public synchronized String snapshot() {
+        StringBuilder result = new StringBuilder();
+
+        for (ResourceType type : ResourceType.values()) {
+            if (result.length() > 0) {
+                result.append("  ");
+            }
+
+            int index = type.getIndex();
+
+            result.append(type.name())
+                    .append("=")
+                    .append(available[index])
+                    .append("/")
+                    .append(totalInstances[index]);
+        }
+
+        return result.toString();
+    }
+
+    public static int[] randomMaxDemand(Random random) {
+        Objects.requireNonNull(
+                random,
+                "Random generator cannot be null"
+        );
+
+        int[] maxDemand =
+                new int[ResourceType.count()];
+
+        for (ResourceType type : ResourceType.values()) {
+            maxDemand[type.getIndex()] =
+                    random.nextInt(
+                            type.getTotalInstances() + 1
+                    );
+        }
+
+        return maxDemand;
+    }
+
+    public static String formatVector(int[] vector) {
+        Objects.requireNonNull(
+                vector,
+                "Resource vector cannot be null"
+        );
+
+        if (vector.length != ResourceType.count()) {
+            throw new IllegalArgumentException(
+                    "Resource vector length must be " +
+                    ResourceType.count()
+            );
+        }
+
+        StringBuilder result =
+                new StringBuilder("(");
+
+        for (ResourceType type : ResourceType.values()) {
+            if (result.length() > 1) {
+                result.append(",");
+            }
+
+            result.append(type.name())
+                    .append(":")
+                    .append(vector[type.getIndex()]);
+        }
+
+        return result.append(")").toString();
+    }
+
+    private void grantInternal(
+            PCB process,
+            int[] request
+    ) {
+        for (ResourceType type : ResourceType.values()) {
+            int index = type.getIndex();
+
+            available[index] -= request[index];
+            process.allocation[index] += request[index];
+        }
+    }
+
+    private boolean canGrant(int[] request) {
+        for (ResourceType type : ResourceType.values()) {
+            int index = type.getIndex();
+
+            if (request[index] > available[index]) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void releaseAllInternal(PCB process) {
+        for (ResourceType type : ResourceType.values()) {
+            int index = type.getIndex();
+
+            available[index] += process.allocation[index];
+            process.allocation[index] = 0;
+
+            if (available[index] > totalInstances[index]) {
+                throw new IllegalStateException(
+                        "Available instances of " +
+                        type.name() +
+                        " exceeded the configured total"
+                );
+            }
+        }
+
+        pendingRequests.remove(process.pid);
+    }
+
+    private void validateProcessVectors(PCB process) {
+        if (process.maxDemand.length != ResourceType.count()) {
+            throw new IllegalArgumentException(
+                    "Max-demand vector of P" +
+                    process.pid +
+                    " must contain " +
+                    ResourceType.count() +
+                    " values"
+            );
+        }
+
+        if (process.allocation.length != ResourceType.count()) {
+            throw new IllegalArgumentException(
+                    "Allocation vector of P" +
+                    process.pid +
+                    " must contain " +
+                    ResourceType.count() +
+                    " values"
+            );
+        }
+
+        for (ResourceType type : ResourceType.values()) {
+            int index = type.getIndex();
+            int maxDemand = process.maxDemand[index];
+            int allocation = process.allocation[index];
+
+            if (maxDemand < 0 ||
+                    maxDemand > totalInstances[index]) {
+
+                throw new IllegalArgumentException(
+                        "Invalid max demand for " +
+                        type.name() +
+                        " in P" + process.pid
+                );
+            }
+
+            if (allocation < 0 ||
+                    allocation > maxDemand) {
+
+                throw new IllegalArgumentException(
+                        "Invalid allocation for " +
+                        type.name() +
+                        " in P" + process.pid
+                );
+            }
+        }
+    }
+
+    private void validateRequest(
+            PCB process,
+            int[] request
+    ) {
+        Objects.requireNonNull(
+                request,
+                "Resource request cannot be null"
+        );
+
+        if (request.length != ResourceType.count()) {
+            throw new IllegalArgumentException(
+                    "Resource request must contain " +
+                    ResourceType.count() +
+                    " values"
+            );
+        }
+
+        for (ResourceType type : ResourceType.values()) {
+            int index = type.getIndex();
+            int requested = request[index];
+
+            if (requested < 0) {
+                throw new IllegalArgumentException(
+                        "Requested amount of " +
+                        type.name() +
+                        " cannot be negative"
+                );
+            }
+
+            int remainingDemand =
+                    process.maxDemand[index] -
+                    process.allocation[index];
+
+            if (requested > remainingDemand) {
+                throw new IllegalArgumentException(
+                        "P" + process.pid +
+                        " requested more than its remaining demand for " +
+                        type.name()
+                );
+            }
+        }
+    }
+
+    private void requireRegistered(PCB process) {
+        Objects.requireNonNull(
+                process,
+                "Process cannot be null"
+        );
+
+        PCB registered = processes.get(process.pid);
+
+        if (registered != process) {
+            throw new IllegalStateException(
+                    "Process P" + process.pid +
+                    " is not registered in ResourceManager"
+            );
+        }
+    }
+
+    private boolean isZeroVector(int[] vector) {
+        for (int value : vector) {
+            if (value != 0) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
