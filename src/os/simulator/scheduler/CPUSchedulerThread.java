@@ -36,7 +36,17 @@ public final class CPUSchedulerThread extends Thread {
     private PCB contextSwitchTarget;
     private int contextSwitchTicksRemaining = 0;
 
-    private String tickCpuActivity = "IDLE";
+    private String tickRunningProcess = "None";
+    private String tickCpuState = "IDLE";
+    private String tickPageFaultStatus = "None";
+
+    private String tickDeadlockStatus =
+            "Not checked this tick";
+
+    private long tlbHits = 0;
+    private long tlbMisses = 0;
+    private long pageFaults = 0;
+    private long contextSwitches = 0;
 
     public CPUSchedulerThread(
             ReadyQueues readyQueues,
@@ -143,7 +153,10 @@ public final class CPUSchedulerThread extends Thread {
 
                 List<String> events = new ArrayList<>();
 
-                tickCpuActivity = "IDLE";
+                tickRunningProcess = "None";
+                tickCpuState = "IDLE";
+                tickPageFaultStatus = "None";
+                tickDeadlockStatus = "Not checked this tick";
 
                 readyQueues.tickAging(events::add);
 
@@ -241,6 +254,8 @@ public final class CPUSchedulerThread extends Thread {
         contextSwitchTicksRemaining =
                 Config.CONTEXT_SWITCH_COST;
 
+        contextSwitches++;
+
         events.add(
                 "[CPU] Context switch started toward P" +
                 nextProcess.pid +
@@ -271,7 +286,9 @@ public final class CPUSchedulerThread extends Thread {
             );
         }
 
-        tickCpuActivity =
+        tickRunningProcess = "None";
+
+        tickCpuState =
                 "CONTEXT SWITCH -> P" +
                 contextSwitchTarget.pid;
 
@@ -343,8 +360,10 @@ public final class CPUSchedulerThread extends Thread {
             );
         }
 
-        tickCpuActivity =
-                "RUNNING P" + process.pid;
+        tickRunningProcess =
+                "P" + process.pid;
+
+        tickCpuState = "RUNNING";
 
         if (process.state != ProcessState.RUNNING) {
             throw new IllegalStateException(
@@ -521,6 +540,9 @@ public final class CPUSchedulerThread extends Thread {
             MMU.AccessResult result,
             List<String> events
     ) {
+
+        tlbHits++;
+
         events.add(
                 "[MMU] TLB HIT for P" +
                 process.pid +
@@ -553,6 +575,8 @@ public final class CPUSchedulerThread extends Thread {
             MMU.AccessResult result,
             List<String> events
     ) {
+        tlbMisses++;
+
         events.add(
                 "[MMU] TLB MISS for P" +
                 process.pid +
@@ -579,6 +603,12 @@ public final class CPUSchedulerThread extends Thread {
             int page,
             List<String> events
     ) {
+        pageFaults++;
+
+        tickPageFaultStatus =
+                "P" + process.pid +
+                " requested Page " + page;
+
         events.add(
                 "[MMU] PAGE FAULT for P" +
                 process.pid +
@@ -711,15 +741,20 @@ public final class CPUSchedulerThread extends Thread {
                         .recoverDeadlockByTerminatingVictim();
 
         if (!result.hasRecovery()) {
-            events.add(
-                    "[DEADLOCK] No deadlock detected at Tick " +
-                    tick
-            );
+            tickDeadlockStatus =
+                    "No deadlock detected";
 
             return;
         }
-
         PCB victim = result.getVictim();
+
+        tickDeadlockStatus =
+                "Detected among: " +
+                formatProcessLabels(
+                        result.getDeadlockedProcesses()
+                ) +
+                " | Victim: P" +
+                victim.pid;
 
         events.add(
                 "[DEADLOCK] Detected among: " +
@@ -830,15 +865,40 @@ public final class CPUSchedulerThread extends Thread {
         return true;
     }
 
+    private double calculateTlbHitRate() {
+        long totalAccesses =
+                tlbHits + tlbMisses;
+
+        if (totalAccesses == 0) {
+            return 0.0;
+        }
+
+        return 100.0 *
+                tlbHits /
+                totalAccesses;
+    }
+
     private void printTickSummary(
             int tick,
             List<String> events
     ) {
         reporter.printTick(
                 tick,
-                tickCpuActivity,
+                tickRunningProcess,
+                tickCpuState,
                 readyQueues.snapshot(),
+                calculateTlbHitRate(),
+                mmu.getTlbSnapshot(),
+                mmu.getUsedFrameCount(),
+                mmu.getFrameCount(),
+                tlbHits,
+                tlbMisses,
+                pageFaults,
+                tickPageFaultStatus,
+                disk.snapshot(),
+                contextSwitches,
                 resourceManager.snapshot(),
+                tickDeadlockStatus,
                 events
         );
     }

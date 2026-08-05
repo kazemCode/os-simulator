@@ -312,6 +312,18 @@ public final class MMU {
         return replacementPolicy.getName();
     }
 
+    public synchronized int getUsedFrameCount() {
+        return memory.usedFrameCount();
+    }
+
+    public int getFrameCount() {
+        return memory.frameCount();
+    }
+
+    public synchronized String getTlbSnapshot() {
+        return tlb.snapshot();
+    }
+
     private int replaceVictimPage(
             PCB requestingProcess,
             int requestedPage

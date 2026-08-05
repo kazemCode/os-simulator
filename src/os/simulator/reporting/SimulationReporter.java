@@ -1,7 +1,5 @@
 package os.simulator.reporting;
 
-import os.simulator.core.SystemClock;
-
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -10,32 +8,16 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 public final class SimulationReporter implements AutoCloseable {
 
-    private static final class PendingEvent {
-        private final int tick;
-        private final String threadName;
-        private final String message;
-
-        private PendingEvent(
-                int tick,
-                String threadName,
-                String message
-        ) {
-            this.tick = tick;
-            this.threadName = threadName;
-            this.message = message;
-        }
-    }
-
     private final PrintStream console;
     private final PrintStream file;
-
-    private final Queue<PendingEvent> pendingEvents =
+    private final Queue<String> pendingEvents =
             new ConcurrentLinkedQueue<>();
 
     private final Object outputLock = new Object();
@@ -48,9 +30,9 @@ public final class SimulationReporter implements AutoCloseable {
                 "Output file path cannot be null"
         );
 
-        this.console = System.out;
+        console = System.out;
 
-        this.file = new PrintStream(
+        file = new PrintStream(
                 Files.newOutputStream(
                         outputFile,
                         StandardOpenOption.CREATE,
@@ -83,13 +65,7 @@ public final class SimulationReporter implements AutoCloseable {
                 "Event message cannot be null"
         );
 
-        pendingEvents.offer(
-                new PendingEvent(
-                        SystemClock.getTick(),
-                        Thread.currentThread().getName(),
-                        message
-                )
-        );
+        pendingEvents.offer(message);
     }
 
     public void printHeader(String replacementPolicy) {
@@ -97,10 +73,10 @@ public final class SimulationReporter implements AutoCloseable {
                 List.of(
                         "========================================",
                         "Concurrent OS Simulator",
-                        "Page replacement policy: " +
+                        "Page Replacement Policy: " +
                                 replacementPolicy,
-                        "Worker threads: 4",
-                        "Output file: output.txt",
+                        "Worker Threads: 4",
+                        "Output File: output.txt",
                         "========================================"
                 )
         );
@@ -108,69 +84,101 @@ public final class SimulationReporter implements AutoCloseable {
 
     public void printTick(
             int tick,
-            String cpuActivity,
+            String runningProcess,
+            String cpuState,
             String readyQueuesSnapshot,
+            double tlbHitRate,
+            String tlbSnapshot,
+            int usedFrames,
+            int totalFrames,
+            long tlbHits,
+            long tlbMisses,
+            long pageFaults,
+            String pageFaultStatus,
+            String diskStatus,
+            long contextSwitches,
             String resourceSnapshot,
+            String deadlockStatus,
             List<String> schedulerEvents
     ) {
-        Objects.requireNonNull(
-                cpuActivity,
-                "CPU activity cannot be null"
-        );
-
-        Objects.requireNonNull(
-                readyQueuesSnapshot,
-                "Ready queue snapshot cannot be null"
-        );
-
-        Objects.requireNonNull(
-                resourceSnapshot,
-                "Resource snapshot cannot be null"
-        );
-
-        Objects.requireNonNull(
-                schedulerEvents,
-                "Scheduler events cannot be null"
-        );
-
         List<String> lines = new ArrayList<>();
 
         lines.add("");
+        lines.add("========================================");
+        lines.add("SYSTEM CLOCK: " + tick);
+        lines.add("========================================");
+        lines.add("");
+
+        lines.add("Running Process: " + runningProcess);
+        lines.add("CPU State: " + cpuState);
+        lines.add("");
+
+        lines.add("--- READY QUEUES ---");
+        lines.add(readyQueuesSnapshot);
+        lines.add("");
+
+        lines.add("--- MEMORY STATUS ---");
         lines.add(
-                "================ TICK " +
-                        tick +
-                        " ================"
+                "TLB Hit Rate: " +
+                        String.format(
+                                Locale.ROOT,
+                                "%.2f%%",
+                                tlbHitRate
+                        )
+        );
+        lines.add(
+                "TLB Hits / Misses: " +
+                        tlbHits + " / " + tlbMisses
+        );
+        lines.add("TLB Entries: " + tlbSnapshot);
+        lines.add(
+                "RAM Usage: " +
+                        usedFrames +
+                        " / " +
+                        totalFrames +
+                        " Frames"
+        );
+        lines.add("");
+
+        lines.add("--- PAGE FAULT / DISK I/O ---");
+        lines.add("Page Fault: " + pageFaultStatus);
+        lines.add("Total Page Faults: " + pageFaults);
+        lines.add("Disk: " + diskStatus);
+        lines.add("");
+
+        lines.add("--- RESOURCE STATUS ---");
+        lines.add(resourceSnapshot);
+        lines.add("");
+
+        lines.add("--- DEADLOCK MONITOR ---");
+        lines.add(deadlockStatus);
+        lines.add("");
+
+        lines.add("--- SCHEDULER STATUS ---");
+        lines.add(
+                "Context Switches: " +
+                        contextSwitches
         );
 
-        lines.add("CPU: " + cpuActivity);
-        lines.add(readyQueuesSnapshot);
-        lines.add("Resources: " + resourceSnapshot);
+        List<String> allEvents =
+                new ArrayList<>(schedulerEvents);
 
-        boolean hasEvent = false;
-
-        for (String event : schedulerEvents) {
-            lines.add(event);
-            hasEvent = true;
-        }
-
-        PendingEvent pendingEvent;
+        String pendingEvent;
 
         while ((pendingEvent = pendingEvents.poll()) != null) {
-            lines.add(
-                    "[ASYNC@T" +
-                            pendingEvent.tick +
-                            "][" +
-                            pendingEvent.threadName +
-                            "] " +
-                            pendingEvent.message
-            );
-
-            hasEvent = true;
+            allEvents.add(pendingEvent);
         }
 
-        if (!hasEvent) {
-            lines.add("[EVENT] No event");
+        if (!allEvents.isEmpty()) {
+            lines.add("");
+            lines.add("--- EVENTS ---");
+
+            for (String event : allEvents) {
+                lines.add(event);
+            }
         }
+
+        lines.add("========================================");
 
         writeBlock(lines);
     }
@@ -178,17 +186,10 @@ public final class SimulationReporter implements AutoCloseable {
     public void flushPendingEvents() {
         List<String> lines = new ArrayList<>();
 
-        PendingEvent pendingEvent;
+        String event;
 
-        while ((pendingEvent = pendingEvents.poll()) != null) {
-            lines.add(
-                    "[ASYNC@T" +
-                            pendingEvent.tick +
-                            "][" +
-                            pendingEvent.threadName +
-                            "] " +
-                            pendingEvent.message
-            );
+        while ((event = pendingEvents.poll()) != null) {
+            lines.add(event);
         }
 
         if (!lines.isEmpty()) {

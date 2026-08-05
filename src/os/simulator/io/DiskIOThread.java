@@ -108,6 +108,27 @@ public final class DiskIOThread extends Thread {
         return activeRequest;
     }
 
+    public String snapshot() {
+        DiskRequest request = activeRequest;
+
+        if (request != null) {
+            return "Loading P" +
+                    request.getProcess().pid +
+                    " / Page " +
+                    request.getPage();
+        }
+
+        int pendingCount =
+                pendingOperations.get();
+
+        if (pendingCount > 0) {
+            return pendingCount +
+                    " operation(s) waiting";
+        }
+
+        return "Idle";
+    }
+
     public void shutdown() {
         running = false;
         interrupt();
