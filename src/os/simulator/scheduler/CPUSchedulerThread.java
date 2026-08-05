@@ -1,0 +1,659 @@
+package os.simulator.scheduler;
+
+import os.simulator.concurrency.InputBuffer;
+import os.simulator.config.Config;
+import os.simulator.core.SystemClock;
+import os.simulator.io.DiskIOThread;
+import os.simulator.memory.MMU;
+import os.simulator.memory.MemoryManagerThread;
+import os.simulator.process.PCB;
+import os.simulator.process.ProcessState;
+import os.simulator.resource.ResourceManager;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.Consumer;
+
+public final class CPUSchedulerThread extends Thread {
+    private final ReadyQueues readyQueues;
+    private final MMU mmu;
+    private final ResourceManager resourceManager;
+    private final DiskIOThread disk;
+    private final InputBuffer inputBuffer;
+    private final MemoryManagerThread memoryManager;
+    private final ConcurrentMap<Integer, PCB> processRegistry;
+    private final Consumer<String> logger;
+
+    private volatile boolean running = true;
+    private volatile boolean finished = false;
+
+    private PCB currentProcess;
+
+    private PCB contextSwitchTarget;
+    private int contextSwitchTicksRemaining = 0;
+
+    public CPUSchedulerThread(
+            ReadyQueues readyQueues,
+            MMU mmu,
+            ResourceManager resourceManager,
+            DiskIOThread disk,
+            InputBuffer inputBuffer,
+            MemoryManagerThread memoryManager,
+            ConcurrentMap<Integer, PCB> processRegistry
+    ) {
+        this(
+                readyQueues,
+                mmu,
+                resourceManager,
+                disk,
+                inputBuffer,
+                memoryManager,
+                processRegistry,
+                System.out::println
+        );
+    }
+
+    public CPUSchedulerThread(
+            ReadyQueues readyQueues,
+            MMU mmu,
+            ResourceManager resourceManager,
+            DiskIOThread disk,
+            InputBuffer inputBuffer,
+            MemoryManagerThread memoryManager,
+            ConcurrentMap<Integer, PCB> processRegistry,
+            Consumer<String> logger
+    ) {
+        this.readyQueues = Objects.requireNonNull(
+                readyQueues,
+                "Ready queues cannot be null"
+        );
+
+        this.mmu = Objects.requireNonNull(
+                mmu,
+                "MMU cannot be null"
+        );
+
+        this.resourceManager = Objects.requireNonNull(
+                resourceManager,
+                "Resource manager cannot be null"
+        );
+
+        this.disk = Objects.requireNonNull(
+                disk,
+                "Disk I/O thread cannot be null"
+        );
+
+        this.inputBuffer = Objects.requireNonNull(
+                inputBuffer,
+                "Input buffer cannot be null"
+        );
+
+        this.memoryManager = Objects.requireNonNull(
+                memoryManager,
+                "Memory manager thread cannot be null"
+        );
+
+        this.processRegistry = Objects.requireNonNull(
+                processRegistry,
+                "Process registry cannot be null"
+        );
+
+        this.logger = Objects.requireNonNull(
+                logger,
+                "Logger cannot be null"
+        );
+
+        setName("CPU-Scheduler-Thread");
+    }
+
+    public void shutdown() {
+        running = false;
+        interrupt();
+    }
+
+    public boolean isFinished() {
+        return finished;
+    }
+
+    public PCB getCurrentProcess() {
+        return currentProcess;
+    }
+
+    public boolean isContextSwitching() {
+        return contextSwitchTarget != null;
+    }
+
+    @Override
+    public void run() {
+        SystemClock.registerOwner(Thread.currentThread());
+
+        logger.accept(
+                "[SCHEDULER] CPU scheduler registered as clock owner"
+        );
+
+        try {
+            while (running) {
+                int tick = SystemClock.advance();
+
+                List<String> events = new ArrayList<>();
+
+                readyQueues.tickAging(events::add);
+
+                enqueueGrantedResourceRequests(events);
+
+                if (contextSwitchTarget != null) {
+                    consumeContextSwitchTick(events);
+                } else {
+                    scheduleOrExecute(events);
+                }
+
+                printTickSummary(tick, events);
+
+                if (isSimulationComplete()) {
+                    events.clear();
+
+                    logger.accept(
+                            "[SCHEDULER] Simulation completion conditions met"
+                    );
+
+                    running = false;
+                    break;
+                }
+
+                waitForNextWallClockTick();
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        } finally {
+            finished = true;
+
+            logger.accept(
+                    "[SCHEDULER] CPU scheduler thread finished"
+            );
+        }
+    }
+
+    private void scheduleOrExecute(List<String> events) {
+        if (currentProcess == null) {
+            beginContextSwitch(events);
+            return;
+        }
+
+        PCB candidate = readyQueues.peekNext();
+
+        if (shouldPreempt(currentProcess, candidate)) {
+            events.add(
+                    "[CPU] P" + currentProcess.pid +
+                    " preempted by P" + candidate.pid
+            );
+
+            readyQueues.enqueue(currentProcess);
+            currentProcess = null;
+
+            beginContextSwitch(events);
+            return;
+        }
+
+        executeCurrentProcessTick(events);
+    }
+
+    private boolean shouldPreempt(
+            PCB runningProcess,
+            PCB candidate
+    ) {
+        if (candidate == null) {
+            return false;
+        }
+
+        if (candidate.currentQueueLevel <
+                runningProcess.currentQueueLevel) {
+
+            return true;
+        }
+
+        return candidate.currentQueueLevel == 2 &&
+                runningProcess.currentQueueLevel == 2 &&
+                candidate.remainingBurstTime <
+                        runningProcess.remainingBurstTime;
+    }
+
+    private void beginContextSwitch(List<String> events) {
+        PCB nextProcess = readyQueues.pollNext();
+
+        if (nextProcess == null) {
+            events.add("[CPU] Idle");
+            return;
+        }
+
+        contextSwitchTarget = nextProcess;
+        contextSwitchTicksRemaining =
+                Config.CONTEXT_SWITCH_COST;
+
+        events.add(
+                "[CPU] Context switch started toward P" +
+                nextProcess.pid +
+                "; cost=" +
+                Config.CONTEXT_SWITCH_COST +
+                " tick(s)"
+        );
+
+        if (contextSwitchTicksRemaining > 0) {
+            consumeContextSwitchTick(events);
+        } else {
+            completeContextSwitch(events);
+        }
+    }
+
+    private void consumeContextSwitchTick(
+            List<String> events
+    ) {
+        if (contextSwitchTarget == null) {
+            throw new IllegalStateException(
+                    "No context-switch target exists"
+            );
+        }
+
+        if (contextSwitchTicksRemaining <= 0) {
+            throw new IllegalStateException(
+                    "Context-switch tick count is invalid"
+            );
+        }
+
+        int currentSwitchTick =
+                Config.CONTEXT_SWITCH_COST -
+                contextSwitchTicksRemaining +
+                1;
+
+        contextSwitchTicksRemaining--;
+
+        events.add(
+                "[CPU] Context switch tick " +
+                currentSwitchTick + "/" +
+                Config.CONTEXT_SWITCH_COST +
+                " toward P" +
+                contextSwitchTarget.pid
+        );
+
+        if (contextSwitchTicksRemaining == 0) {
+            completeContextSwitch(events);
+        }
+    }
+
+    private void completeContextSwitch(
+            List<String> events
+    ) {
+        PCB selectedProcess = contextSwitchTarget;
+
+        contextSwitchTarget = null;
+        contextSwitchTicksRemaining = 0;
+
+        if (selectedProcess == null) {
+            throw new IllegalStateException(
+                    "Cannot complete context switch without a target"
+            );
+        }
+
+        if (selectedProcess.state ==
+                ProcessState.TERMINATED) {
+
+            events.add(
+                    "[CPU] Context-switch target P" +
+                    selectedProcess.pid +
+                    " is already terminated"
+            );
+
+            return;
+        }
+
+        selectedProcess.state = ProcessState.RUNNING;
+        selectedProcess.waitTicks = 0;
+
+        currentProcess = selectedProcess;
+
+        events.add(
+                "[CPU] P" + selectedProcess.pid +
+                " entered RUNNING state"
+        );
+    }
+
+    private void executeCurrentProcessTick(
+            List<String> events
+    ) {
+        PCB process = currentProcess;
+
+        if (process == null) {
+            throw new IllegalStateException(
+                    "No running process exists"
+            );
+        }
+
+        if (process.state != ProcessState.RUNNING) {
+            throw new IllegalStateException(
+                    "Current process P" +
+                    process.pid +
+                    " is not RUNNING"
+            );
+        }
+
+        int page = process.currentPageReference();
+
+        MMU.AccessResult result =
+                mmu.access(
+                        process,
+                        page,
+                        0
+                );
+
+        switch (result.getStatus()) {
+            case TLB_HIT:
+                handleTlbHit(
+                        process,
+                        page,
+                        result,
+                        events
+                );
+                break;
+
+            case TLB_MISS:
+                handleTlbMiss(
+                        process,
+                        page,
+                        result,
+                        events
+                );
+                break;
+
+            case PAGE_FAULT:
+                handlePageFault(
+                        process,
+                        page,
+                        events
+                );
+                break;
+
+            default:
+                throw new IllegalStateException(
+                        "Unsupported MMU access status: " +
+                        result.getStatus()
+                );
+        }
+
+        if (currentProcess == process &&
+                process.state == ProcessState.RUNNING) {
+
+            updateRoundRobinQuantum(
+                    process,
+                    events
+            );
+        }
+    }
+
+    private void handleTlbHit(
+            PCB process,
+            int page,
+            MMU.AccessResult result,
+            List<String> events
+    ) {
+        events.add(
+                "[MMU] TLB HIT for P" +
+                process.pid +
+                "/page" + page +
+                " -> " +
+                result.getPhysicalAddress()
+        );
+
+        process.advancePageReference();
+
+        process.remainingBurstTime--;
+
+        events.add(
+                "[CPU] P" + process.pid +
+                " executed one burst tick; remaining=" +
+                process.remainingBurstTime
+        );
+
+        if (process.remainingBurstTime <= 0) {
+            terminateProcess(
+                    process,
+                    events
+            );
+        }
+    }
+
+    private void handleTlbMiss(
+            PCB process,
+            int page,
+            MMU.AccessResult result,
+            List<String> events
+    ) {
+        events.add(
+                "[MMU] TLB MISS for P" +
+                process.pid +
+                "/page" + page +
+                " -> " +
+                result.getPhysicalAddress() +
+                "; penalty=" +
+                result.getPenaltyTicks() +
+                " tick(s)"
+        );
+
+        if (result.getEvictedTlbEntry() != null) {
+            events.add(
+                    "[TLB] FIFO evicted P" +
+                    result.getEvictedTlbEntry().pid +
+                    "/page" +
+                    result.getEvictedTlbEntry().page
+            );
+        }
+    }
+
+    private void handlePageFault(
+            PCB process,
+            int page,
+            List<String> events
+    ) {
+        events.add(
+                "[MMU] PAGE FAULT for P" +
+                process.pid +
+                "/page" + page
+        );
+
+        disk.submit(
+                process,
+                page
+        );
+
+        currentProcess = null;
+
+        events.add(
+                "[CPU] P" + process.pid +
+                " moved to WAITING for disk I/O"
+        );
+    }
+
+    private void updateRoundRobinQuantum(
+            PCB process,
+            List<String> events
+    ) {
+        if (process.currentQueueLevel != 1) {
+            return;
+        }
+
+        process.quantumUsed++;
+
+        if (process.quantumUsed <
+                Config.RR_QUANTUM) {
+
+            return;
+        }
+
+        PCB candidate = readyQueues.peekNext();
+
+        boolean shouldRotate =
+                candidate != null &&
+                candidate.currentQueueLevel <=
+                        process.currentQueueLevel;
+
+        process.quantumUsed = 0;
+
+        if (!shouldRotate) {
+            events.add(
+                    "[CPU] RR quantum reset for P" +
+                    process.pid +
+                    "; no equal-or-higher-priority competitor"
+            );
+
+            return;
+        }
+
+        readyQueues.enqueue(process);
+        currentProcess = null;
+
+        events.add(
+                "[CPU] RR quantum expired for P" +
+                process.pid +
+                "; returned to Interactive queue"
+        );
+    }
+
+    private void terminateProcess(
+            PCB process,
+            List<String> events
+    ) {
+        process.state = ProcessState.TERMINATED;
+        process.completionTick =
+                SystemClock.getTick();
+
+        process.quantumUsed = 0;
+        process.waitTicks = 0;
+
+        resourceManager.unregisterProcess(process);
+
+        int releasedFrames =
+                mmu.releaseProcess(process);
+
+        currentProcess = null;
+
+        events.add(
+                "[CPU] P" + process.pid +
+                " TERMINATED at Tick " +
+                process.completionTick +
+                "; turnaround=" +
+                (
+                        process.completionTick -
+                        process.arrivalTick
+                ) +
+                "; releasedFrames=" +
+                releasedFrames
+        );
+
+        enqueueGrantedResourceRequests(events);
+    }
+
+    private void enqueueGrantedResourceRequests(
+            List<String> events
+    ) {
+        List<PCB> grantedProcesses =
+                resourceManager.retryPendingRequests();
+
+        for (PCB process : grantedProcesses) {
+            if (process.state ==
+                    ProcessState.TERMINATED) {
+
+                continue;
+            }
+
+            readyQueues.enqueue(process);
+
+            events.add(
+                    "[RESOURCE] Pending request of P" +
+                    process.pid +
+                    " granted; returned to READY"
+            );
+        }
+    }
+
+    private boolean isSimulationComplete() {
+        if (!inputBuffer.isEmptyAndFinished()) {
+            return false;
+        }
+
+        if (!memoryManager.isFinished()) {
+            return false;
+        }
+
+        if (!readyQueues.allEmpty()) {
+            return false;
+        }
+
+        if (currentProcess != null) {
+            return false;
+        }
+
+        if (contextSwitchTarget != null) {
+            return false;
+        }
+
+        if (disk.hasPendingOperations()) {
+            return false;
+        }
+
+        for (PCB process : processRegistry.values()) {
+            if (process.state !=
+                    ProcessState.TERMINATED) {
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void printTickSummary(
+            int tick,
+            List<String> events
+    ) {
+        logger.accept("");
+        logger.accept(
+                "================ TICK " +
+                tick +
+                " ================"
+        );
+
+        if (contextSwitchTarget != null) {
+            logger.accept(
+                    "CPU: CONTEXT SWITCH -> P" +
+                    contextSwitchTarget.pid
+            );
+        } else if (currentProcess != null) {
+            logger.accept(
+                    "CPU: RUNNING P" +
+                    currentProcess.pid
+            );
+        } else {
+            logger.accept("CPU: IDLE");
+        }
+
+        logger.accept(readyQueues.snapshot());
+
+        if (events.isEmpty()) {
+            logger.accept("[EVENT] No event");
+        } else {
+            for (String event : events) {
+                logger.accept(event);
+            }
+        }
+    }
+
+    private void waitForNextWallClockTick()
+            throws InterruptedException {
+
+        if (Config.TICK_DURATION_MS <= 0) {
+            return;
+        }
+
+        Thread.sleep(Config.TICK_DURATION_MS);
+    }
+}
